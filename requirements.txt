@@ -1,0 +1,15 @@
+
+langchain-groq
+langchain-core
+langchain-community
+langchain-tavily
+langgraph
+langchain-text-splitters
+langchain-huggingface
+faiss-cpu
+sentence-transformers
+pymupdf
+pydantic
+python-dotenv
+streamlit
+rapidocr-onnxruntime
