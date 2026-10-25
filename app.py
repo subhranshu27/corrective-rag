@@ -687,43 +687,110 @@ if uploaded:
                 )
 
         # =================================================
-        # SOURCE DOCUMENTS
+        # SOURCE CONTEXT: WEB RESULTS OR PDF RETRIEVAL
         # =================================================
 
-        source_docs = (
-            result.get("good_docs")
-            or result.get("docs")
-            or []
-        )
+        web_docs = result.get("web_docs") or []
+        web_query = result.get("web_query") or ""
 
-        st.markdown(
-            '<div class="section-title">🔎 Retrieved context</div>',
-            unsafe_allow_html=True,
-        )
+        # If the CRAG web-search node populated web_docs or web_query,
+        # display web context. Otherwise, show the retrieved PDF chunks.
+        used_web_search = bool(web_docs or web_query)
 
-        if source_docs:
-            st.caption(
-                f"{len(source_docs)} source document(s) available "
-                "from the graph state."
+        if used_web_search:
+            st.markdown(
+                '<div class="section-title">🌐 Web context</div>',
+                unsafe_allow_html=True,
             )
 
-            for index, doc in enumerate(source_docs, start=1):
-                metadata = getattr(doc, "metadata", {}) or {}
-                page = metadata.get("page", "Unknown")
+            if web_query:
+                st.caption(f"Web search query: {web_query}")
 
-                with st.expander(
-                    f"Source {index} · Page {page}"
-                ):
-                    st.markdown(
-                        getattr(doc, "page_content", str(doc))
-                    )
-                    st.caption(f"Metadata: {metadata}")
+            if web_docs:
+                st.caption(
+                    f"{len(web_docs)} web result(s) returned by the CRAG graph."
+                )
+
+                for index, item in enumerate(web_docs, start=1):
+                    # Support both LangChain Document objects and dictionaries.
+                    if isinstance(item, dict):
+                        metadata = item.get("metadata", {}) or {}
+                        content = (
+                            item.get("page_content")
+                            or item.get("content")
+                            or item.get("snippet")
+                            or item.get("description")
+                            or ""
+                        )
+                        title = (
+                            item.get("title")
+                            or metadata.get("title")
+                            or f"Web result {index}"
+                        )
+                        url = (
+                            item.get("url")
+                            or item.get("link")
+                            or metadata.get("url")
+                            or metadata.get("source")
+                            or ""
+                        )
+                    else:
+                        metadata = getattr(item, "metadata", {}) or {}
+                        content = getattr(item, "page_content", str(item))
+                        title = (
+                            metadata.get("title")
+                            or metadata.get("name")
+                            or f"Web result {index}"
+                        )
+                        url = (
+                            metadata.get("url")
+                            or metadata.get("link")
+                            or metadata.get("source")
+                            or ""
+                        )
+
+                    with st.expander(f"🌐 {title}"):
+                        if url:
+                            st.markdown(f"**Source:** [{url}]({url})")
+                        if content:
+                            st.markdown(str(content))
+                        if metadata:
+                            st.caption(f"Metadata: {metadata}")
+            else:
+                st.info(
+                    "The graph entered the web-search path, but no web documents "
+                    "were returned. Check the web_search node in crag.py."
+                )
+
         else:
-            st.caption(
-                "No source documents were returned in the displayed "
-                "state fields. Check your CRAG nodes if sources are "
-                "stored under different keys."
+            source_docs = (
+                result.get("good_docs")
+                or result.get("docs")
+                or []
             )
+
+            st.markdown(
+                '<div class="section-title">🔎 Retrieved context</div>',
+                unsafe_allow_html=True,
+            )
+
+            if source_docs:
+                st.caption(
+                    f"{len(source_docs)} source document(s) retrieved from your PDF."
+                )
+
+                for index, doc in enumerate(source_docs, start=1):
+                    metadata = getattr(doc, "metadata", {}) or {}
+                    page = metadata.get("page", "Unknown")
+
+                    with st.expander(f"📄 Source {index} · Page {page}"):
+                        st.markdown(getattr(doc, "page_content", str(doc)))
+                        st.caption(f"Metadata: {metadata}")
+            else:
+                st.caption(
+                    "No source documents were returned in the displayed state fields. "
+                    "Check your CRAG nodes if sources are stored under different keys."
+                )
 
     # =====================================================
     # QUERY HISTORY
