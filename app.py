@@ -1,7 +1,6 @@
 DB_DIR = "faiss_db"
 
-        
-
+from eval import evaluate_rag
 
 import hashlib
 import shutil
@@ -625,6 +624,22 @@ if uploaded:
                 ):
                     result = app.invoke(initial_state)
 
+                    # ==========================================
+                    # DEEPEVAL EVALUATION
+                    # ==========================================
+                    with st.spinner("Evaluating answer quality..."):
+                        try:
+                            evaluation_results = evaluate_rag(
+                                question=query.strip(),
+                                answer=result.get("answer", ""),
+                                context=result.get("refined_context", ""),
+                            )
+                            result["evaluation"] = evaluation_results
+
+                        except Exception as exc:
+                            result["evaluation"] = {}
+                            st.warning(f"Evaluation failed: {exc}")
+
                 st.session_state["last_result"] = result
                 st.session_state["last_query"] = query.strip()
 
@@ -685,6 +700,124 @@ if uploaded:
                     file_name="crag_answer.txt",
                     mime="text/plain",
                 )
+
+        # ==========================================
+        # DEEPEVAL EVALUATION DASHBOARD
+        # ==========================================
+
+        evaluation = result.get("evaluation", {})
+
+        if evaluation:
+            st.markdown("---")
+
+            st.markdown(
+                '<div class="section-title">'
+                '📊 RAG Quality Evaluation Dashboard'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+
+            # Extract scores
+            metric_names = {
+                "FaithfulnessMetric": "Faithfulness",
+                "AnswerRelevancyMetric": "Answer Relevancy",
+                "ContextualRelevancyMetric": "Contextual Relevancy",
+            }
+
+            scores = {
+                metric_names.get(name, name): data["score"]
+                for name, data in evaluation.items()
+            }
+
+            average_score = (
+                sum(scores.values()) / len(scores)
+                if scores else 0
+            )
+
+            passed_count = sum(
+                1 for data in evaluation.values()
+                if data["passed"]
+            )
+
+            # Overall summary
+            col1, col2, col3 = st.columns(3)
+
+            with col1:
+                st.metric(
+                    "Average Metric Score",
+                    f"{average_score * 100:.1f}%",
+                )
+
+            with col2:
+                st.metric(
+                    "Metrics Passed",
+                    f"{passed_count}/{len(evaluation)}",
+                )
+
+            with col3:
+                st.metric(
+                    "Metrics Evaluated",
+                    len(evaluation),
+                )
+
+            st.markdown("### Individual Metric Performance")
+
+            # Individual metric cards
+            cols = st.columns(len(evaluation))
+
+            for col, (name, data) in zip(
+                cols, evaluation.items()
+            ):
+                display_name = metric_names.get(name, name)
+                score = data["score"]
+
+                with col:
+                    st.markdown(f"#### {display_name}")
+
+                    st.metric(
+                        label="Score",
+                        value=f"{score * 100:.1f}%",
+                    )
+
+                    st.progress(
+                        max(0.0, min(1.0, score))
+                    )
+
+                    if data["passed"]:
+                        st.success("PASS")
+                    else:
+                        st.error("FAIL")
+
+            # Detailed explanations
+            st.markdown("### Evaluation Details")
+
+            for name, data in evaluation.items():
+                display_name = metric_names.get(name, name)
+
+                with st.expander(
+                    f"{display_name} — "
+                    f"{data['score'] * 100:.1f}%"
+                ):
+                    st.write("**Evaluation reason:**")
+
+                    st.write(
+                        data.get("reason")
+                        or "No explanation returned."
+                    )
+
+                    st.write(
+                        "**Threshold:** 70%"
+                    )
+
+                    st.write(
+                        "**Status:**",
+                        "Passed" if data["passed"] else "Failed",
+                    )
+
+            st.caption(
+                "Evaluation performed using DeepEval "
+                "with a Groq LLM judge."
+            )
 
         # =================================================
         # SOURCE CONTEXT: WEB RESULTS OR PDF RETRIEVAL
@@ -797,6 +930,12 @@ if uploaded:
     # =====================================================
 
     history = st.session_state.get("history", [])
+
+    history.append({
+    "question": query.strip(),
+    "answer": result.get("answer", ""),
+    "evaluation": result.get("evaluation", {})
+})
 
     if len(history) > 1:
         st.markdown("---")
