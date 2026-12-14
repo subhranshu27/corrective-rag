@@ -13,3 +13,4 @@ pydantic
 python-dotenv
 streamlit
 rapidocr-onnxruntime
+deepeval
