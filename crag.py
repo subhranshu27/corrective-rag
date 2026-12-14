@@ -16,6 +16,9 @@ load_dotenv()
 
 
 llm = ChatGroq(model="openai/gpt-oss-120b", temperature=0,api_key=os.getenv("groq_api_key"))
+fast_llm=ChatGroq(model="openai/gpt-oss-20b",temperature=0,api_key=os.getenv("groq_api_key"),reasoning_effort="low")
+
+
 
 class State(TypedDict):
     question: str
@@ -43,8 +46,8 @@ def retrieve_node(retriever,state: State) -> State:
 
 
 class Docevalscore(BaseModel):
-    score:float
-    reason:str
+    scores:List[float]
+ 
 
 
 UPPER_TH = 0.7
@@ -53,62 +56,35 @@ LOWER_TH = 0.3
 # <--------------- evaluation prompt ----------------->
 doc_eval_prompt = ChatPromptTemplate.from_messages(
     [
-        (
-            "system",
-            "You are a strict retrieval evaluator for RAG.\n"
-            "You will be given ONE retrieved chunk and a question.\n"
-            "Return a relevance score in [0.0, 1.0].\n"
-            "- 1.0: chunk alone is sufficient to answer fully/mostly\n"
-            "- 0.0: chunk is irrelevant\n"
-            "Be conservative with high scores.\n"
-            "Also return a short reason.\n"
-            "Output JSON only.",
-        ),
-        ("human", "Question: {question}\n\nChunk:\n{chunk}"),
+    ("system",
+     "Score each numbered chunk for relevance to the question, from 0.0 to 1.0.\n"
+     "0.8-1.0: directly answers much of it. 0.4-0.7: partly useful. 0.0-0.2: irrelevant.\n"
+     "Return exactly one score per chunk, in order."),
+    ("human", "Question: {question}\n\nChunks:\n{chunks}"),
     ]
 )
 
-eval_chain= doc_eval_prompt | llm.with_structured_output(Docevalscore)
+eval_chain= doc_eval_prompt | fast_llm.with_structured_output(Docevalscore,method="json_schema",strict=True).with_retry(stop_after_attempt=3)
 
 
 
 
 # <-------------------- evaluation function --------------------->
 
-def doc_eval(state:State)->State:
-    q=state['question']
+def doc_eval(state: State):
+    docs = state["docs"]
+    chunks = "\n\n".join(f"[{i}] {d.page_content}" for i, d in enumerate(docs))
+    scores = eval_chain.invoke(
+        {"question": state["question"], "chunks": chunks}).scores[:len(docs)]
+    good = [d for d, s in zip(docs, scores) if s > LOWER_TH]
 
-    scores:List[float]=[]
-    good:List[Document]=[]
-
-    for d in state["docs"]:
-        out=eval_chain.invoke({"question":q,"chunk":d.page_content})
-        scores.append(out.score)
-
-        if out.score > LOWER_TH:
-            good.append(d)
-
-
-    if any(s >UPPER_TH for s in scores):
-            return{
-                "good_docs":good,
-                "verdict":"CORRECT",
-                "reason":f"at least one retieved chunk scored > {UPPER_TH}"
-            }
-
-    if len(scores)>0  and all(s< LOWER_TH for s in scores):
-            return{
-                "good_docs":[],
-                "verdict":"INCORRECT",
-                "reason":f"all chunks scored < {LOWER_TH}"
-            }
-
-    return {
-        "good_docs": good,
-        "verdict": "AMBIGUOUS",
-        "reason": f"No chunk scored > {UPPER_TH}, but not all were < {LOWER_TH}",
-    }
-
+    if any(s >= UPPER_TH for s in scores):
+        verdict = "CORRECT"
+    elif not good:
+        verdict = "INCORRECT"
+    else:
+        verdict = "AMBIGUOUS"
+    return {"good_docs": good, "verdict": verdict, "reason": f"scores: {scores}"}
 # <---------------- decompose into sentences -------------------->
 
 def decompose(text:str)->List[str]:
@@ -119,62 +95,36 @@ def decompose(text:str)->List[str]:
 
 # <------------ checking individual document ------------------->
 
-class keep_or_drop(BaseModel):
-    keep:bool
+class KeepIds(BaseModel):
+    ids: List[int]
 
-
-filter_prompt=ChatPromptTemplate.from_messages(
-    [
-        (    "system",
-            "You are a strict relevance filter.\n"
-            "Return keep=true only if the sentence directly helps answer the question.\n"
-            "Use ONLY the sentence. Output JSON only.",),
-        (
-            "human", "Question: {question}\n\nSentence:\n{sentence}"
-        )
-    ]
-)
-
-
-filter_chain =filter_prompt | llm.with_structured_output(keep_or_drop)
+filter_chain = ChatPromptTemplate.from_messages([
+    ("system", "Return the ids of the sentences that help answer the question."),
+    ("human", "Question: {question}\n\nSentences:\n{sentences}"),
+]) | fast_llm.with_structured_output(KeepIds,method="json_schema",strict=True).with_retry(stop_after_attempt=3)
 
 
 
 # <-------------- refining ----------------------->
 
-def refine(state:State):
-    if state['verdict']=="CORRECT":
-        useful_docs=state['good_docs']
-
-    elif state['verdict']=="INCORRECT":
-        useful_docs=state['web_docs']
-
-
+def refine(state: State):
+    if state["verdict"] == "CORRECT":
+        docs = state["good_docs"]
+    elif state["verdict"] == "INCORRECT":
+        docs = state["web_docs"]
     else:
-        useful_docs= state['web_docs']+state['good_docs']
+        docs = state["good_docs"] + state["web_docs"]
 
-    context= "\n\n".join(d.page_content for d in useful_docs).strip()
+    strips = decompose("\n\n".join(d.page_content for d in docs))
+    kept = []
+    if strips:
+        numbered = "\n".join(f"{i}: {s}" for i, s in enumerate(strips))
+        ids = filter_chain.invoke(
+            {"question": state["question"], "sentences": numbered}).ids
+        kept = [strips[i] for i in sorted(set(ids)) if 0 <= i < len(strips)]
 
-    strips=decompose(context)
-
-    kept:List[str]=[]
-    q=state['question']
-
-
-    for s in strips:
-        if filter_chain.invoke({"question":q,"sentence":s}).keep:
-            kept.append(s)
-
-    refined_context = "\n".join(kept).strip()
-
-
-    return{
-        "strips":strips,
-        "kept_strips":kept,
-        "refined_context":refined_context
-
-    }
-
+    return {"strips": strips, "kept_strips": kept,
+            "refined_context": "\n".join(kept)}
 
 # < ------------ query-rewrite-chain ------------------>
 
